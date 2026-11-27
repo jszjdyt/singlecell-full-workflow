@@ -398,6 +398,18 @@
     recipeDone: '预设流程已跑完 {v} 步',
     recipeFailed: '预设流程执行失败',
     // v2：记录 tab
+    contractTitle: '统计口径',
+    contractHint: '口径 = 数据集现状 + 最近一次分析的设计/检验/校正；随状态刷新，导出的 protocol 同源。',
+    contractOk: '可引用',
+    contractWarn: '待注意',
+    contractNoResult: '还没有分析记录',
+    contractDesign: '设计',
+    contractInference: '最近分析',
+    contractCaveats: '引用前必须处理',
+    contractGroups: '分组',
+    contractScale: '尺度',
+    contractCells: '细胞 / 基因',
+    contractSamples: '样本 / 供体',
     historyTitle: '数据集历史',
     historyEmpty: '还没有分析记录；跑一个步骤后，这里会出现可追溯的溯源历史。',
     auditTitle: '自检',
@@ -1059,6 +1071,18 @@
     recipeStepOf: 'Step {v}',
     recipeDone: 'Recipe finished {v} steps',
     recipeFailed: 'Recipe failed',
+    contractTitle: 'Statistical contract',
+    contractHint: 'Contract = dataset state + design/test/correction of the latest analysis; refreshes with state and matches the exported protocol.',
+    contractOk: 'Citable',
+    contractWarn: 'Needs attention',
+    contractNoResult: 'No analysis yet',
+    contractDesign: 'Design',
+    contractInference: 'Latest analysis',
+    contractCaveats: 'Fix before citing',
+    contractGroups: 'Groups',
+    contractScale: 'Scale',
+    contractCells: 'Cells / genes',
+    contractSamples: 'Samples / donors',
     historyTitle: 'Dataset history',
     historyEmpty: 'No history yet; run a step and the provenance trail appears here.',
     auditTitle: 'Self-check',
@@ -1994,6 +2018,85 @@
     return output
   }
 
+  /** 工作台口径契约 → UI 模型（缺失一律 null/空，不编默认值）。 */
+  function normalizeStatsContract(payload) {
+    var raw = payload && typeof payload === 'object' ? payload : null
+    if (!raw) return null
+    function numberOrNull(value) {
+      if (value === null || value === undefined || value === '') return null
+      var parsed = Number(value)
+      return Number.isFinite(parsed) ? parsed : null
+    }
+    function textList(value) {
+      return Array.isArray(value) ? value.map(function (entry) { return plainText(entry, 120) }).filter(Boolean) : []
+    }
+    function objectOrEmpty(value) {
+      return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+    }
+    var dataset = objectOrEmpty(raw.dataset)
+    var design = objectOrEmpty(raw.design)
+    var inference = raw.inference && typeof raw.inference === 'object' ? raw.inference : null
+    var identity = objectOrEmpty(raw.identity)
+    var nPerGroup = objectOrEmpty(design.n_per_group)
+    return {
+      schema: plainText(raw.schema || ''),
+      plugin: plainText(raw.plugin || ''),
+      pluginVersion: plainText(raw.plugin_version || ''),
+      okToCite: raw.ok_to_cite === true,
+      dataset: {
+        id: plainText(dataset.id || ''),
+        name: plainText(dataset.name || ''),
+        nSamples: numberOrNull(dataset.n_samples),
+        nGenes: numberOrNull(dataset.n_genes),
+        nCells: numberOrNull(dataset.n_cells),
+        species: plainText(dataset.species || ''),
+        valueKind: plainText(dataset.value_kind || ''),
+        dataKind: plainText(dataset.data_kind || ''),
+        countsVerified: dataset.counts_verified === undefined || dataset.counts_verified === null
+          ? null
+          : dataset.counts_verified === true,
+        countsSource: plainText(dataset.counts_source || ''),
+        layers: textList(dataset.layers),
+        fingerprint: plainText(dataset.import_fingerprint || ''),
+      },
+      design: {
+        groupKey: plainText(design.group_key || ''),
+        groups: textList(design.groups),
+        nPerGroup: nPerGroup,
+        donorKey: plainText(design.donor_key || ''),
+        nDonors: numberOrNull(design.n_donors),
+        sampleKey: plainText(design.sample_key || ''),
+        batchKey: plainText(design.batch_key || ''),
+        sampleColumns: textList(design.sample_columns),
+        clinicalColumns: textList(design.clinical_columns),
+      },
+      inference: inference ? {
+        lastStep: plainText(inference.last_step || ''),
+        ok: inference.ok !== false,
+        at: plainText(inference.at || ''),
+        ms: numberOrNull(inference.ms),
+        summary: plainText(inference.summary || ''),
+        method: objectOrEmpty(inference.method),
+        designParams: objectOrEmpty(inference.design),
+        fdr: objectOrEmpty(inference.fdr),
+      } : null,
+      recentAnalyses: Array.isArray(raw.recent_analyses) ? raw.recent_analyses.map(function (entry) {
+        var item = entry && typeof entry === 'object' ? entry : {}
+        return { analysis: plainText(item.analysis || ''), at: plainText(item.at || ''), ok: item.ok !== false }
+      }).filter(function (item) { return Boolean(item.analysis) }) : [],
+      identity: {
+        fingerprint: plainText(identity.fingerprint || ''),
+        createdAt: plainText(identity.created_at || ''),
+        nStepsDone: numberOrNull(identity.n_steps_done),
+        nHistory: numberOrNull(identity.n_history),
+      },
+      caveats: Array.isArray(raw.caveats) ? raw.caveats.map(function (entry) {
+        var item = entry && typeof entry === 'object' ? entry : {}
+        return { code: plainText(item.code || ''), level: plainText(item.level || 'info'), text: plainText(item.text || '') }
+      }).filter(function (item) { return Boolean(item.text) }) : [],
+    }
+  }
+
   function normalizeDataset(dataset) {
     var item = dataset && typeof dataset === 'object' ? dataset : {}
     return {
@@ -2020,6 +2123,7 @@
       sampleColumn: typeof item.sample_column === 'string' && item.sample_column ? item.sample_column : 'sample',
       history: normalizeHistory(item.history),
       summaries: item.summaries && typeof item.summaries === 'object' ? item.summaries : {},
+      statsContract: normalizeStatsContract(item.stats_contract),
     }
   }
 
@@ -5238,6 +5342,7 @@
     normalizeStepIds: normalizeStepIds,
     normalizeHistory: normalizeHistory,
     normalizeDataset: normalizeDataset,
+    normalizeStatsContract: normalizeStatsContract,
     normalizeSuggestions: normalizeSuggestions,
     normalizeActivity: normalizeActivity,
     normalizeRecipes: normalizeRecipes,
@@ -5603,6 +5708,15 @@
       '.sc-record-block{display:flex;flex-direction:column;gap:6px;padding:9px 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-1)}',
       '.sc-record-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}',
       '.sc-record-title{font-size:12px;font-weight:600}',
+      '.sc-contract{display:flex;flex-direction:column;gap:5px}',
+      '.sc-contract-hint{font-size:11px;color:var(--dsw-alias-label-secondary);line-height:1.5}',
+      '.sc-contract-row{display:flex;gap:8px;font-size:12px;align-items:baseline}',
+      '.sc-contract-k{flex:0 0 88px;color:var(--dsw-alias-label-secondary)}',
+      '.sc-contract-v{flex:1 1 auto;color:var(--dsw-alias-label-primary);word-break:break-word}',
+      '.sc-contract-warn{margin-top:4px;padding:7px 9px;border-radius:8px;font-size:11.5px;line-height:1.5;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l1)}',
+      '.sc-contract-warn-title{font-weight:600;margin-bottom:2px;color:var(--dsw-alias-state-warn-primary)}',
+      '.sc-contract-warn-item{color:var(--dsw-alias-label-primary)}',
+      '.sc-contract-info{margin-top:4px;font-size:11px;line-height:1.5;color:var(--dsw-alias-label-secondary)}',
       '.sc-record-note{font-size:11px;color:var(--dsw-alias-label-tertiary)}',
       '.sc-history{display:flex;flex-direction:column;gap:3px;max-height:260px;overflow-y:auto}',
       '.sc-history-row{display:grid;grid-template-columns:62px minmax(70px,110px) minmax(110px,1fr) minmax(120px,1.4fr) auto;gap:8px;align-items:baseline;padding:4px 6px;border-bottom:1px solid color-mix(in srgb,var(--dsw-alias-border-l1) 55%,transparent);font-size:11.5px}',
@@ -8301,6 +8415,103 @@
     // 记录 tab（v2）：历史 / 自检 / 自动注释 / 分辨率扫描 / 导出
     // ==========================================================================
 
+    /**
+     * 统计口径卡：数据集现状（细胞/基因/样本·尺度·counts 语义）+ 最近分析的设计/检验/校正
+     * + 引用前必须处理的项。数据来自 Host 的 buildWorkbenchContract（取不到的字段为 null）。
+     */
+    function StatsContractCard(props) {
+      var contract = props.contract || null
+      function kv(label, value) {
+        if (!value) return null
+        return h('div', { className: 'sc-contract-row' },
+          h('span', { className: 'sc-contract-k' }, label),
+          h('span', { className: 'sc-contract-v' }, value))
+      }
+      function joinCounts(map) {
+        var keys = Object.keys(map || {})
+        if (!keys.length) return ''
+        return keys.map(function (key) {
+          var count = map[key]
+          return key + ' ' + (count === null || count === undefined ? '?' : formatNumber(count))
+        }).join(' / ')
+      }
+      var badge = contract
+        ? h('span', { className: 'sc-badge ' + (contract.okToCite ? 'sc-badge-ok' : 'sc-badge-warn') },
+            h('span', { className: 'sc-badge-dot' }),
+            contract.okToCite ? T('contractOk') : T('contractWarn'))
+        : null
+      if (!contract) {
+        return h('div', { className: 'sc-record-block' },
+          h('div', { className: 'sc-record-head' },
+            h('span', { className: 'sc-record-title' }, T('contractTitle')),
+            badge),
+          h('div', { className: 'sc-muted' }, T('contractHint')))
+      }
+      var dataset = contract.dataset || {}
+      var design = contract.design || {}
+      var inference = contract.inference
+      var warns = (contract.caveats || []).filter(function (item) { return item.level === 'warn' })
+      var infos = (contract.caveats || []).filter(function (item) { return item.level !== 'warn' })
+      var cellsText = [
+        dataset.nCells !== null ? formatNumber(dataset.nCells) + ' / ' + (dataset.nGenes !== null ? formatNumber(dataset.nGenes) : '?') : '',
+      ].filter(Boolean).join('')
+      var sampleParts = []
+      if (dataset.nSamples !== null) {
+        sampleParts.push(formatNumber(dataset.nSamples) + (design.sampleKey ? '（' + design.sampleKey + '）' : ''))
+      }
+      if (design.nDonors !== null) {
+        sampleParts.push(formatNumber(design.nDonors) + (design.donorKey ? '（' + design.donorKey + '）' : ''))
+      }
+      var samplesText = sampleParts.join(' · ')
+      var groupText = [
+        joinCounts(design.nPerGroup),
+        design.groupKey ? '（' + design.groupKey + '）' : '',
+      ].filter(Boolean).join(' ')
+      var scaleText = [
+        dataset.valueKind || '',
+        dataset.species || '',
+        dataset.countsVerified === true ? 'counts=verified' : (dataset.countsVerified === false ? 'counts=unverified' : ''),
+        (dataset.layers || []).length ? 'layers=' + dataset.layers.join(',') : '',
+      ].filter(Boolean).join(' · ')
+      var methodText = inference
+        ? Object.keys(inference.method || {}).map(function (key) { return key + '=' + inference.method[key] }).join(' · ')
+        : ''
+      var designText = inference
+        ? Object.keys(inference.designParams || {}).map(function (key) { return key + '=' + inference.designParams[key] }).join(' · ')
+        : ''
+      var fdrText = inference
+        ? Object.keys(inference.fdr || {}).map(function (key) { return key + '=' + inference.fdr[key] }).join(' · ')
+        : ''
+      var inferenceText = inference
+        ? [inference.lastStep, inference.ok ? T('done') : T('resultFail'),
+            inference.ms !== null ? formatDuration(inference.ms) : '',
+            methodText, fdrText].filter(Boolean).join(' · ')
+        : T('contractNoResult')
+      return h('div', { className: 'sc-record-block' },
+        h('div', { className: 'sc-record-head' },
+          h('span', { className: 'sc-record-title' }, T('contractTitle')),
+          badge),
+        h('div', { className: 'sc-contract' },
+          h('div', { className: 'sc-contract-hint' }, T('contractHint')),
+          kv(T('contractCells'), cellsText || null),
+          kv(T('contractSamples'), samplesText),
+          kv(T('contractGroups'), groupText || null),
+          kv(T('contractScale'), scaleText || null),
+          kv(T('contractInference'), inferenceText),
+          kv(T('contractDesign'), designText || null),
+          warns.length
+            ? h('div', { className: 'sc-contract-warn' },
+              h('div', { className: 'sc-contract-warn-title' }, T('contractCaveats') + '（' + warns.length + '）'),
+              warns.map(function (item, index) {
+                return h('div', { key: 'warn-' + index, className: 'sc-contract-warn-item' }, '· ' + item.text)
+              }))
+            : null,
+          infos.length
+            ? h('div', { className: 'sc-contract-info' },
+              infos.map(function (item, index) { return h('div', { key: 'info-' + index }, '· ' + item.text) }))
+            : null))
+    }
+
     function RecordTab(props) {
       if (!props.activeId) {
         return h('div', { className: 'sc-guide' },
@@ -8518,7 +8729,8 @@
         h('div', { className: 'sc-record-block' },
           h('div', { className: 'sc-record-head' },
             h('span', { className: 'sc-record-title' }, T('exportTitle'))),
-          exportNode))
+          exportNode),
+        h(StatsContractCard, { contract: props.dataset ? props.dataset.statsContract : null }))
     }
 
     // ==========================================================================
@@ -11862,6 +12074,7 @@
 
       var recordsNode = h(RecordTab, {
         activeId: activeId,
+        dataset: activeDataset,
         samplesPanel: samplesPanelNode,
         history: history,
         clusterDone: doneSteps.indexOf('cluster') >= 0,

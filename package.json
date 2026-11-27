@@ -54,5 +54,21 @@
     "umap",
     "clustering"
   ],
-  "license": "MIT"
+  "license": "MIT",
+  "ci": {
+    "node": [
+      "test/client-logic.test.mjs",
+      "test/engine.test.mjs",
+      "test/host_engine_queue.test.mjs",
+      "test/host_impl_cache.test.mjs",
+      "test/host_process_tree.test.mjs",
+      "test/test_stats_contract.mjs"
+    ],
+    "python": [
+      "test/py_review_regression_test.py",
+      "test/test_p0_composition.py",
+      "test/test_p0_counts_provenance.py",
+      "test/test_p0_donor_stats.py"
+    ]
+  }
 }

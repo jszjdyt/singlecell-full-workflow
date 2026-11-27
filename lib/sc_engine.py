@@ -761,8 +761,179 @@ def _dataset_summary(dataset):
         "groups": _summary_groups(dataset),
         "group_column": (getattr(dataset, "uns", {}) or {}).get("group_column"),
         "import_state": (getattr(dataset, "uns", {}) or {}).get("import_state"),
+        # 口径卡（stats contract）需要「每组几个样本、几个供体」和矩阵尺度；
+        # 取不到的一律 None/{}，不猜（缺失由 Host 侧契约写进 caveats）。
+        "n_history": len(getattr(dataset, "history", []) or []),
+        "created_at": getattr(dataset, "created_at", None),
+        "import_fingerprint": _summary_import_fingerprint(dataset),
+        "sample_key": _summary_sample_key(dataset),
+        "n_samples": _summary_n_samples(dataset),
+        "group_counts": _summary_group_counts(dataset),
+        "donor_key": _summary_column_key(dataset, _SUMMARY_DONOR_COLUMNS),
+        "n_donors": _summary_n_donors(dataset),
+        "batch_key": _summary_column_key(dataset, _SUMMARY_BATCH_COLUMNS),
+        "matrix_scale": _matrix_scale(dataset),
+        "value_kind": _summary_value_kind(dataset),
+        "counts_verified": bool(getattr(dataset, "counts_verified", False)),
+        "counts_source": str(getattr(dataset, "counts_source", "") or ""),
+        "layers": sorted(str(key) for key in (getattr(dataset, "layers", {}) or {}).keys()),
     }
     return summary
+
+
+#: 口径卡判定「供体/生物学重复」的 obs 列名候选（小写比较）
+_SUMMARY_DONOR_COLUMNS = (
+    "donor", "donor_id", "donorid", "patient", "patient_id", "participant",
+    "subject", "subject_id", "individual", "individual_id",
+)
+#: 口径卡判定「批次」的 obs 列名候选（小写比较）
+_SUMMARY_BATCH_COLUMNS = (
+    "batch", "batch_id", "batchid", "library", "library_id", "lane",
+    "sequencing_batch", "pool", "chemistry",
+)
+#: 统一视为缺失的标签（不额外计为一个样本/供体）
+_SUMMARY_MISSING_LABELS = {"", "na", "nan", "none", "null", "<na>", "unknown", "missing"}
+
+
+def _summary_column_key(dataset, candidates):
+    """obs 里第一个命中候选名的列（真实列名）；没有返回 None。"""
+    obs = getattr(dataset, "obs", None)
+    if not isinstance(obs, pd.DataFrame):
+        return None
+    lowered = {str(name).strip().lower(): str(name) for name in obs.columns}
+    for candidate in candidates:
+        if candidate in lowered:
+            return lowered[candidate]
+    return None
+
+
+def _summary_sample_key(dataset):
+    """样本列名（uns.sample_column → obs 里的 sample 列）；没有样本表返回 None。"""
+    uns = getattr(dataset, "uns", {}) or {}
+    key = uns.get("sample_column")
+    if key and key in dataset.obs.columns:
+        return str(key)
+    if "sample" in dataset.obs.columns:
+        return "sample"
+    return None
+
+
+def _summary_clean_series(dataset, key):
+    """obs[key] → 去掉缺失标签后的字符串 Series（空序列时返回 None）。"""
+    obs = getattr(dataset, "obs", None)
+    if not isinstance(obs, pd.DataFrame) or key not in obs.columns:
+        return None
+    try:
+        series = obs[key].astype(str).str.strip()
+        return series[~series.str.lower().isin(_SUMMARY_MISSING_LABELS)]
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _summary_n_samples(dataset):
+    """样本数（来自样本列或 uns.samples）；没有样本级信息返回 None，不拿细胞数冒充。"""
+    key = _summary_sample_key(dataset)
+    series = _summary_clean_series(dataset, key) if key else None
+    if series is not None:
+        value = int(series.nunique())
+        return value if value else None
+    entries = (getattr(dataset, "uns", {}) or {}).get("samples") or []
+    if isinstance(entries, list) and entries:
+        return len(entries)
+    return None
+
+
+def _summary_group_counts(dataset):
+    """每组样本数（口径卡判断生物学重复的依据；无/不连通则 {}，不猜）。"""
+    group_column = (getattr(dataset, "uns", {}) or {}).get("group_column")
+    obs = getattr(dataset, "obs", None)
+    if not group_column or not isinstance(obs, pd.DataFrame) or group_column not in obs.columns:
+        return {}
+    sample_key = _summary_sample_key(dataset)
+    if not sample_key or sample_key not in obs.columns:
+        # 没有样本列：只能按 uns.samples 自带的 group 计数
+        counts = {}
+        for entry in (getattr(dataset, "uns", {}) or {}).get("samples") or []:
+            if not isinstance(entry, dict):
+                continue
+            group = entry.get("group")
+            text = "" if group is None else str(group).strip()
+            if text.lower() in _SUMMARY_MISSING_LABELS:
+                continue
+            counts[text] = counts.get(text, 0) + 1
+        return counts
+    try:
+        frame = obs[[sample_key, group_column]].astype(str)
+        frame[sample_key] = frame[sample_key].str.strip()
+        frame[group_column] = frame[group_column].str.strip()
+        frame = frame[
+            ~frame[sample_key].str.lower().isin(_SUMMARY_MISSING_LABELS)
+            & ~frame[group_column].str.lower().isin(_SUMMARY_MISSING_LABELS)
+        ]
+        if frame.empty:
+            return {}
+        # 按「样本」去重计数（同一细胞级分组列在一个样本内出现多次也只算 1 个样本）
+        grouped = frame.drop_duplicates().groupby(group_column)[sample_key].nunique()
+        return {str(group): int(count) for group, count in grouped.items()}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _summary_n_donors(dataset):
+    """供体数（obs 里 donor/patient 列的唯一值数）；没有供体列返回 None。"""
+    key = _summary_column_key(dataset, _SUMMARY_DONOR_COLUMNS)
+    if not key:
+        return None
+    series = _summary_clean_series(dataset, key)
+    if series is None:
+        return None
+    value = int(series.nunique())
+    return value if value else None
+
+
+def _summary_value_kind(dataset):
+    """矩阵尺度归一成契约 vocabulary：counts / log_expression / unknown。"""
+    scale = str(_matrix_scale(dataset) or "").strip().lower()
+    if "lognorm" in scale or "log1p" in scale:
+        return "log_expression"
+    if scale.startswith("counts") or scale == "integer":
+        return "counts"
+    if scale in ("", "unknown", "none"):
+        return "unknown"
+    return str(_matrix_scale(dataset))
+
+
+def _summary_import_fingerprint(dataset):
+    """导入身份指纹（数据身份可回查；只算一次并缓存，避免 /state 轮询重复计算）。
+
+    说明：这不是全矩阵内容哈希（那只在导出时才算）；覆盖导入来源/全量维度/
+    obs 列名/细胞与基因名的首尾抽样，用于区分「同一个数据集」与「重新导入」。
+    """
+    cached = getattr(dataset, "import_fingerprint", None)
+    if cached:
+        return str(cached)
+    try:
+        import_args = ((getattr(dataset, "uns", {}) or {}).get("import") or {}).get("args") or {}
+        full_obs = getattr(dataset, "full_obs", dataset.obs)
+        full_vars = [str(item) for item in (getattr(dataset, "full_var_names", None) or dataset.var_names)]
+        cells = [str(item) for item in full_obs.index]
+        payload = {
+            "source_format": getattr(dataset, "source_format", None) or getattr(dataset, "source", None),
+            "path": getattr(dataset, "path", None),
+            "args": import_args,
+            "n_obs_full": len(cells),
+            "n_vars_full": len(full_vars),
+            "obs_columns": [str(name) for name in full_obs.columns],
+            "cells_head": cells[:5],
+            "cells_tail": cells[-5:],
+            "genes_head": full_vars[:5],
+            "genes_tail": full_vars[-5:],
+        }
+        fingerprint = _sha256_json(payload)[:16]
+        dataset.import_fingerprint = fingerprint
+        return fingerprint
+    except Exception:  # noqa: BLE001 - 指纹算不出来就写 null，不编
+        return None
 
 
 def _summary_groups(dataset):
@@ -816,6 +987,11 @@ def _load_demo_dataset():
         data["obs"],
         warnings=warnings,
         source="demo",
+        # demo 由 Poisson 抽样生成，X 就是原始 counts；显式记录，否则口径卡会把
+        # 尺度报成 unknown（matrix_kind 默认值），下游 Methods 也拿不到真实尺度。
+        counts_verified=True,
+        counts_source="demo",
+        matrix_kind="counts",
     )
 
 
